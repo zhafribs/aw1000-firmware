@@ -1,0 +1,10 @@
+TIME: 1767200000
++QENG: "servingcell","NOCONN","LTE","FDD",502,16,AC9811E,428,9310,28,5,5,145E,-106,-15,-72,9,6,235,-
++QCAINFO: "PCC",9310,100,"LTE BAND 28",1,428,-106,-15,-72,0
++CSQ: 21,99
++CEREG: 0,1
++C5GREG: 2,0
++QSPN: "  Digi  ","  Digi  ","Digi",0,"50216"
++QTEMP:"qfe_wtr_pa0","0"
++QTEMP:"qfe_wtr_pa1","46"
++QTEMP:"aoss0-usr","44"

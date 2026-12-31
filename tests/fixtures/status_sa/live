@@ -1,0 +1,8 @@
+TIME: 1767200000
++QENG: "servingcell","NOCONN","NR5G-SA","TDD",502,18,09AA2DDAF,74,209E,634080,78,12,-93,-11,12,1,-
++QCAINFO: "PCC",634080,12,"NR5G BAND 78",0,74,-93,-11,-70,12
++CSQ: 28,99
++CEREG: 2,0
++C5GREG: 0,1
++QSPN: "  U Mobile  ","  U Mobile  ","U Mobile",0,"50218"
++QTEMP:"mdm-core-usr","52"

@@ -1,0 +1,13 @@
+{
+	"admin/aw1000": {
+		"title": "AW1000",
+		"order": 5,
+		"action": {
+			"type": "view",
+			"path": "aw1000-custom/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-aw1000-custom" ]
+		}
+	}
+}

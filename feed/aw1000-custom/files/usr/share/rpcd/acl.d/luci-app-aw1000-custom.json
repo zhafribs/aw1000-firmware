@@ -1,0 +1,10 @@
+{
+	"luci-app-aw1000-custom": {
+		"description": "Grant access to the AW1000 Custom dashboard",
+		"read": {
+			"file": {
+				"/usr/bin/aw1000ctl health": [ "exec" ]
+			}
+		}
+	}
+}

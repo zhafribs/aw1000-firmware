@@ -1,0 +1,49 @@
+#!/bin/sh
+# One-time AW1000 Custom identity, appearance and security defaults.
+# Runs after the board defaults and the builder's 999-QOL_config.
+[ "$(uci -q get system.@system[0].aw1000_custom)" = "1" ] && exit 0
+
+uci set system.@system[0].hostname='AW1000-Custom'
+
+# Firewall: no management or forwarded traffic from the cellular WAN, drop
+# invalid packets and keep SYN flood protection on.
+wan_zone="$(uci show firewall 2>/dev/null | sed -n "s/^firewall\.\([^.]*\)\.name='wan'$/\1/p" | head -n1)"
+if [ -n "$wan_zone" ]; then
+	uci set "firewall.$wan_zone.input=DROP"
+	uci set "firewall.$wan_zone.forward=REJECT"
+fi
+uci set firewall.@defaults[0].synflood_protect='1'
+uci set firewall.@defaults[0].drop_invalid='1'
+
+# BCP38 is installed by the base and enabled on 'wan' by 999-QOL_config;
+# this router's IPv4 uplink is the QMAP data device wwan0_1.
+bcp_sec="$(uci show bcp38 2>/dev/null | sed -n 's/^bcp38\.\([^.]*\)=bcp38$/\1/p' | head -n1)"
+if [ -n "$bcp_sec" ]; then
+	uci set "bcp38.$bcp_sec.enabled=1"
+	uci set "bcp38.$bcp_sec.interface=wwan0_1"
+fi
+
+# No WPS: delete the WPS options so hostapd does not advertise push-button or
+# label pairing on any Wi-Fi interface.
+for sec in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.]*\)=wifi-iface$/\1/p'); do
+	uci -q delete "wireless.$sec.wps_pushbutton"
+	uci -q delete "wireless.$sec.wps_label"
+	uci -q delete "wireless.$sec.config_methods"
+done
+
+# Footstrap router-wide defaults: the AW1000 Custom dark teal look. A user's
+# own browser preferences still override these.
+uci -q get footstrap.settings >/dev/null || uci set footstrap.settings=settings
+uci set footstrap.settings.palette='hicontrast'
+uci set footstrap.settings.darkmode='dark'
+uci set footstrap.settings.accent='#21c7a8'
+uci set footstrap.settings.rounding='14'
+
+uci set system.@system[0].aw1000_custom='1'
+
+uci commit system
+uci commit firewall
+[ -f /etc/config/bcp38 ] && uci commit bcp38
+[ -f /etc/config/wireless ] && uci commit wireless
+uci commit footstrap
+exit 0

@@ -1,0 +1,1019 @@
+#!/usr/bin/ucode
+'use strict';
+
+// aw1000ctl - router-side backend for the AW1000 Custom firmware.
+//
+// Provides the JSON data used by the host-side aw1000-tui and the LuCI
+// AW1000 dashboard, plus safe band / mode / cell-lock operations on top of
+// the AW1000 modem stack (aw1000-at + luci-app-aw1000-modem).
+//
+// Output is JSON unless stated otherwise.
+
+import * as fs from 'fs';
+
+const VERSION = '0.2.0';
+const STATUS_DIR = getenv('AW1000_STATUS_DIR') || '/tmp/aw1000-status';
+const AT_BIN = getenv('AW1000_AT_BIN') || '/usr/bin/aw1000-at';
+const PORTS_BIN = getenv('AW1000_PORTS_BIN') || '/usr/sbin/aw1000-modem-ports';
+const PORT_OVERRIDE = getenv('AW1000_AT_PORT') || '';
+const SHADOW_FILE = getenv('AW1000_SHADOW') || '/etc/shadow';
+
+const LTE_FREQ = {
+	'1': '2100', '3': '1800', '5': '850', '7': '2600', '8': '900',
+	'18': '850', '19': '850', '20': '800', '26': '850', '28': '700',
+	'32': '1500', '34': '2000', '38': '2600', '39': '1900', '40': '2300',
+	'41': '2500', '42': '3500', '43': '3700'
+};
+const NR_FREQ = {
+	'1': '2100', '3': '1800', '5': '850', '7': '2600', '8': '900',
+	'20': '800', '28': '700', '38': '2600', '40': '2300', '41': '2500',
+	'77': '3700', '78': '3500', '79': '4700'
+};
+const LTE_TDD = { '34': true, '38': true, '39': true, '40': true, '41': true, '42': true, '43': true };
+const NR_TDD = { '38': true, '40': true, '41': true, '77': true, '78': true, '79': true };
+const LTE_BW = [ 1.4, 3, 5, 10, 15, 20 ];
+const NR_BW = [ 5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100, 200, 400 ];
+const LTE_RB = { '6': '1.4', '15': '3', '25': '5', '50': '10', '75': '15', '100': '20' };
+
+const MODES = { AUTO: true, LTE: true, NR5G: true, 'LTE:NR5G': true };
+const BAND_KEYS = { lte: 'lte_band', nsa: 'nsa_nr5g_band', sa: 'nr5g_band' };
+
+function sh(cmd) {
+	let p = fs.popen(cmd, 'r');
+	if (p == null)
+		return { out: '', rc: 127 };
+	let out = p.read('all') || '';
+	let rc = p.close();
+	return { out: out, rc: rc };
+}
+
+function shell_quote(s) {
+	return "'" + replace('' + s, "'", "'\\''") + "'";
+}
+
+function file_text(path) {
+	let t = fs.readfile(path);
+	return (t == null) ? '' : t;
+}
+
+function trim_text(s) {
+	return trim((s == null) ? '' : '' + s);
+}
+
+function num(v) {
+	if (v == null || v == '')
+		return null;
+	let s = trim('' + v);
+	return match(s, /^-?\d+$/) ? int(s) : null;
+}
+
+function flt(v) {
+	if (v == null || v == '')
+		return null;
+	let s = trim('' + v);
+	return match(s, /^-?\d+(\.\d+)?$/) ? +s : null;
+}
+
+function fv(row, i) {
+	return (row != null && i < length(row)) ? row[i] : '';
+}
+
+function csv_split(line) {
+	let out = [];
+	let cur = '';
+	let quoted = false;
+	for (let i = 0; i < length(line); i++) {
+		let c = substr(line, i, 1);
+		if (c == '"') {
+			quoted = !quoted;
+		} else if (c == ',' && !quoted) {
+			push(out, trim(cur));
+			cur = '';
+		} else {
+			cur += c;
+		}
+	}
+	push(out, trim(cur));
+	return out;
+}
+
+function parse_at(text) {
+	let res = { _plain: [] };
+	for (let raw in split(text || '', '\n')) {
+		let line = trim(replace(raw, '\r', ''));
+		if (line == '' || line == 'OK' || line == 'ERROR')
+			continue;
+		if (match(line, /^AT[+A-Z]/))
+			continue;
+		if (match(line, /^(\+)?(CME|CMS) ERROR/))
+			continue;
+		let m = match(line, /^\+?([A-Z][A-Z0-9]*): ?(.*)$/);
+		if (m != null) {
+			let name = m[1];
+			if (res[name] == null)
+				res[name] = [];
+			push(res[name], csv_split(m[2]));
+		} else {
+			push(res._plain, line);
+		}
+	}
+	return res;
+}
+
+function at_port() {
+	if (PORT_OVERRIDE != '')
+		return match(PORT_OVERRIDE, /^\/dev\/tty[A-Za-z0-9]+$/) ? PORT_OVERRIDE : null;
+	let r = sh(shell_quote(PORTS_BIN) + ' port at 2>/dev/null');
+	let p = trim(r.out);
+	return match(p, /^\/dev\/tty[A-Za-z0-9]+$/) ? p : null;
+}
+
+function at_cmd(cmd, timeout) {
+	let port = at_port();
+	if (port == null)
+		return { rc: 3, out: 'modem AT port not found', port: null };
+	let r = sh(shell_quote(AT_BIN) + ' -t ' + (timeout || 10) + ' ' + shell_quote(port) + ' ' + shell_quote(cmd) + ' 2>&1');
+	return { rc: r.rc, out: r.out, port: port };
+}
+
+function uci_get(key) {
+	let r = sh('uci -q get ' + shell_quote(key) + ' 2>/dev/null');
+	return (r.rc == 0) ? trim(r.out) : '';
+}
+
+function uci_run(cmds) {
+	let r = sh('uci -q batch <<\'EOF\'\n' + cmds + '\nEOF\n');
+	return r.rc == 0;
+}
+
+function ensure_section(cfg, name, type) {
+	if (uci_get(cfg + '.' + name) == '')
+		return sh('uci set ' + shell_quote(cfg + '.' + name + '=' + type) + ' 2>/dev/null').rc == 0;
+	return true;
+}
+
+function hex_dec(s) {
+	if (!match(s, /^[0-9a-fA-F]+$/))
+		return null;
+	let n = 0;
+	let digits = '0123456789ABCDEF';
+	for (let i = 0; i < length(s); i++) {
+		let c = uc(substr(s, i, 1));
+		let d = index(digits, c);
+		if (d < 0)
+			return null;
+		n = n * 16 + d;
+	}
+	return n;
+}
+
+function band_label(rat, band, bw) {
+	let b = num(band);
+	if (b == null)
+		return '';
+	let nr = (rat == 'NR');
+	let freq = (nr ? NR_FREQ : LTE_FREQ)['' + b];
+	let s = (nr ? 'n' : 'B') + b;
+	if (freq != null)
+		s += ' (' + freq + ' MHz)';
+	if (bw != null && bw != '')
+		s += ' @' + bw + ' MHz';
+	return s;
+}
+
+function band_txt(rat, band) {
+	let b = num(band);
+	if (b == null)
+		return '';
+	let nr = (rat == 'NR');
+	let freq = (nr ? NR_FREQ : LTE_FREQ)['' + b];
+	let tdd = (nr ? NR_TDD : LTE_TDD)['' + b] == true;
+	let duplex = (rat == 'LTE' && b == 32) ? 'SDL' : (tdd ? 'TDD' : 'FDD');
+	return sprintf('%s %s MHz', duplex, freq != null ? freq : '?');
+}
+
+function lte_bw(v) {
+	let n = num(v);
+	return (n != null && n >= 0 && n < length(LTE_BW)) ? LTE_BW[n] : null;
+}
+
+function nr_bw(v) {
+	let n = num(v);
+	return (n != null && n >= 0 && n < length(NR_BW)) ? NR_BW[n] : null;
+}
+
+function qnwpref_rows(parsed) {
+	let out = {};
+	let rows = parsed.QNWPREFCFG;
+	if (rows == null)
+		return out;
+	for (let row in rows) {
+		if (row != null && length(row) >= 2)
+			out[row[0]] = row[1];
+	}
+	return out;
+}
+
+function list_bands(v) {
+	let out = [];
+	if (v == null || v == '')
+		return out;
+	for (let s in split('' + v, ':')) {
+		let n = num(s);
+		if (n != null)
+			push(out, n);
+	}
+	return out;
+}
+
+function sort_unique(arr) {
+	let out = [];
+	for (let v in arr) {
+		let n = num(v);
+		if (n == null)
+			continue;
+		let seen = false;
+		for (let i = 0; i < length(out); i++) {
+			if (out[i] == n)
+				seen = true;
+		}
+		if (!seen)
+			push(out, n);
+	}
+	for (let i = 0; i < length(out); i++) {
+		for (let j = i + 1; j < length(out); j++) {
+			if (out[j] < out[i]) {
+				let t = out[i];
+				out[i] = out[j];
+				out[j] = t;
+			}
+		}
+	}
+	return out;
+}
+
+function parse_digits_list(raw) {
+	let out = [];
+	let cur = '';
+	for (let i = 0; i < length(raw); i++) {
+		let c = substr(raw, i, 1);
+		if (match(c, /^[0-9]$/)) {
+			cur += c;
+		} else if (cur != '') {
+			push(out, int(cur));
+			cur = '';
+		}
+	}
+	if (cur != '')
+		push(out, int(cur));
+	return sort_unique(out);
+}
+
+function format_bytes(n) {
+	if (n == null)
+		return '--';
+	if (n >= 1073741824)
+		return sprintf('%.1f GiB', n / 1073741824);
+	if (n >= 1048576)
+		return sprintf('%.1f MiB', n / 1048576);
+	if (n >= 1024)
+		return sprintf('%.1f KiB', n / 1024);
+	return sprintf('%d B', n);
+}
+
+function format_uptime(sec) {
+	if (sec == null)
+		return '--';
+	let d = int(sec / 86400);
+	let h = int((sec % 86400) / 3600);
+	let m = int((sec % 3600) / 60);
+	let s = sec % 60;
+	return sprintf('%dd, %02d:%02d:%02d', d, h, m, s);
+}
+
+function wan_state() {
+	let res = { up: false, uptime: null, l3_device: null, ipv4: null, rx: null, tx: null };
+	let r = sh('ifstatus wwan 2>/dev/null');
+	if (r.rc == 0 && r.out != '') {
+		let j = null;
+		try {
+			j = json(r.out);
+		} catch (e) {
+			j = null;
+		}
+		if (j != null) {
+			res.up = (j.up == true);
+			if (j.uptime != null)
+				res.uptime = num(j.uptime);
+			res.l3_device = j.l3_device || null;
+			if (j['ipv4-address'] != null && length(j['ipv4-address']) > 0)
+				res.ipv4 = j['ipv4-address'][0].address || null;
+		}
+	}
+	let devs = [ 'wwan0_1', res.l3_device, 'wwan0' ];
+	let fallback_rx = null;
+	let fallback_tx = null;
+	for (let d in devs) {
+		if (d == null || d == '')
+			continue;
+		let rx = num(trim(file_text('/sys/class/net/' + d + '/statistics/rx_bytes')));
+		if (rx == null)
+			continue;
+		let tx = num(trim(file_text('/sys/class/net/' + d + '/statistics/tx_bytes')));
+		if (fallback_rx == null) {
+			fallback_rx = rx;
+			fallback_tx = tx;
+		}
+		if (rx > 0) {
+			res.rx = rx;
+			res.tx = tx;
+			break;
+		}
+	}
+	if (res.rx == null) {
+		res.rx = fallback_rx;
+		res.tx = fallback_tx;
+	}
+	return res;
+}
+
+function registration_state(parsed, mode) {
+	let cereg = parsed.CEREG;
+	let c5greg = parsed.C5GREG;
+	let lte = null;
+	let nr = null;
+	if (cereg != null && length(cereg) > 0)
+		lte = fv(cereg[0], 1) != '' ? fv(cereg[0], 1) : fv(cereg[0], 0);
+	if (c5greg != null && length(c5greg) > 0)
+		nr = fv(c5greg[0], 1) != '' ? fv(c5greg[0], 1) : fv(c5greg[0], 0);
+	let pick = (mode == 'SA') ? nr : lte;
+	if (pick == null || pick == '')
+		pick = (mode == 'SA') ? lte : nr;
+	if (pick == null || pick == '')
+		pick = '0';
+	return '' + pick;
+}
+
+function parse_live(parsed) {
+	let out = {
+		tech: '', mode_txt: '', registration: '0', operator_name: '-',
+		operator_mcc: '', operator_mnc: '', operator_plmn: '',
+		pband: '', s1band: '', s2band: '', s3band: '', s4band: '',
+		pci: null, earfcn: null, cid_hex: '', cid_dec: null,
+		rsrp: null, rsrq: null, rssi: null, sinr: null,
+		csq: null, signal: null, mtemp: '-'
+	};
+	let lte = null;
+	let nr = null;
+	let mode = '';
+	let rows = parsed.QENG || [];
+
+	for (let f in rows) {
+		let head = lc(fv(f, 0));
+		if (head == 'servingcell') {
+			let state = uc(fv(f, 1));
+			if (state == 'SEARCH' || state == 'LIMSRV')
+				continue;
+			let tech = uc(fv(f, 2));
+			if (tech == 'LTE') {
+				lte = {
+					mcc: fv(f, 4), mnc: fv(f, 5), cid: fv(f, 6), pci: num(fv(f, 7)),
+					arfcn: num(fv(f, 8)), band: num(fv(f, 9)), bw: lte_bw(fv(f, 11)),
+					tac: fv(f, 12), rsrp: flt(fv(f, 13)), rsrq: flt(fv(f, 14)),
+					rssi: flt(fv(f, 15)), sinr: flt(fv(f, 16))
+				};
+				mode = 'LTE';
+			} else if (tech == 'NR5G-SA') {
+				nr = {
+					mcc: fv(f, 4), mnc: fv(f, 5), cid: fv(f, 6), pci: num(fv(f, 7)),
+					tac: fv(f, 8), arfcn: num(fv(f, 9)), band: num(fv(f, 10)),
+					bw: nr_bw(fv(f, 11)), rsrp: flt(fv(f, 12)), rsrq: flt(fv(f, 13)),
+					sinr: flt(fv(f, 14))
+				};
+				mode = 'SA';
+			}
+		} else if (head == 'lte' && length(f) >= 15) {
+			lte = {
+				mcc: fv(f, 2), mnc: fv(f, 3), cid: fv(f, 4), pci: num(fv(f, 5)),
+				arfcn: num(fv(f, 6)), band: num(fv(f, 7)), bw: lte_bw(fv(f, 9)),
+				tac: fv(f, 10), rsrp: flt(fv(f, 11)), rsrq: flt(fv(f, 12)),
+				rssi: flt(fv(f, 13)), sinr: flt(fv(f, 14))
+			};
+			if (mode == '')
+				mode = 'LTE';
+		} else if (head == 'nr5g-nsa' && fv(f, 3) != '') {
+			nr = {
+				mcc: fv(f, 1), mnc: fv(f, 2), pci: num(fv(f, 3)),
+				rsrp: flt(fv(f, 4)), sinr: flt(fv(f, 5)), rsrq: flt(fv(f, 6)),
+				arfcn: num(fv(f, 7)), band: num(fv(f, 8)), bw: nr_bw(fv(f, 9))
+			};
+			if (lte != null)
+				mode = 'NSA';
+		}
+	}
+	if (lte != null && nr != null && mode != 'SA')
+		mode = 'NSA';
+
+	if (mode == 'SA' && nr != null) {
+		out.tech = '5G SA';
+		out.pband = band_label('NR', nr.band, nr.bw);
+		out.mode_txt = out.pband != '' ? '5G SA | ' + out.pband : '5G SA';
+		out.pci = nr.pci;
+		out.earfcn = nr.arfcn;
+		out.cid_hex = nr.cid;
+		out.rsrp = nr.rsrp;
+		out.rsrq = nr.rsrq;
+		out.sinr = nr.sinr;
+		out.registration = registration_state(parsed, 'SA');
+	} else if (mode == 'NSA' && lte != null) {
+		out.tech = '5G NSA';
+		out.pband = band_label('LTE', lte.band, lte.bw);
+		out.s1band = (nr != null) ? band_label('NR', nr.band, nr.bw) : '';
+		out.mode_txt = '5G NSA | ' + out.pband + (out.s1band != '' ? ' + ' + out.s1band : '');
+		out.pci = lte.pci;
+		out.earfcn = lte.arfcn;
+		out.cid_hex = lte.cid;
+		out.rsrp = lte.rsrp;
+		out.rsrq = lte.rsrq;
+		out.rssi = lte.rssi;
+		out.sinr = lte.sinr;
+		out.registration = registration_state(parsed, 'NSA');
+	} else if (mode == 'LTE' && lte != null) {
+		out.tech = 'LTE';
+		out.pband = band_label('LTE', lte.band, lte.bw);
+		out.mode_txt = out.pband != '' ? 'LTE | ' + out.pband : 'LTE';
+		out.pci = lte.pci;
+		out.earfcn = lte.arfcn;
+		out.cid_hex = lte.cid;
+		out.rsrp = lte.rsrp;
+		out.rsrq = lte.rsrq;
+		out.rssi = lte.rssi;
+		out.sinr = lte.sinr;
+		out.registration = registration_state(parsed, 'LTE');
+	} else {
+		out.registration = registration_state(parsed, '');
+	}
+	if (out.cid_hex != '')
+		out.cid_dec = hex_dec(out.cid_hex);
+
+	let qspn = parsed.QSPN;
+	if (qspn != null && length(qspn) > 0) {
+		let o = qspn[0];
+		let name = fv(o, 0);
+		if (name == '')
+			name = fv(o, 2);
+		if (name == '')
+			name = fv(o, 1);
+		if (name != '')
+			out.operator_name = name;
+		let plmn = fv(o, 4);
+		if (plmn == '')
+			plmn = (lte != null) ? (lte.mcc + lte.mnc) : '';
+		if (plmn != '') {
+			out.operator_plmn = plmn;
+			out.operator_mcc = substr(plmn, 0, 3);
+			out.operator_mnc = substr(plmn, 3);
+		}
+	} else if (lte != null) {
+		out.operator_mcc = lte.mcc;
+		out.operator_mnc = lte.mnc;
+		out.operator_plmn = lte.mcc + lte.mnc;
+	}
+
+	let csq_rows = parsed.CSQ;
+	if (csq_rows != null && length(csq_rows) > 0) {
+		let csq = num(fv(csq_rows[0], 0));
+		if (csq != null && csq >= 0 && csq <= 31) {
+			out.csq = csq;
+			out.signal = int(csq * 100 / 31);
+		}
+	}
+
+	let max_temp = null;
+	let temp_rows = parsed.QTEMP || [];
+	for (let row in temp_rows) {
+		let t = num(fv(row, 1));
+		if (t != null && t > 0 && (max_temp == null || t > max_temp))
+			max_temp = t;
+	}
+	if (max_temp != null)
+		out.mtemp = max_temp + ' &deg;C';
+
+	let companions = [];
+	let ca_rows = parsed.QCAINFO || [];
+	for (let f in ca_rows) {
+		let role = uc(fv(f, 0));
+		let band_text = fv(f, 3);
+		let m = match(band_text, /(LTE|NR5G|NR)[ _]?BAND[ _]?(\d+)/i);
+		if (m == null && mode == 'LTE')
+			continue;
+		if (m == null)
+			continue;
+		let rat = lc(m[1]) == 'lte' ? 'LTE' : 'NR';
+		let band = int(m[2]);
+		let bw = null;
+		if (rat == 'LTE') {
+			let rb = LTE_RB[fv(f, 2)];
+			bw = (rb != null) ? rb : null;
+		} else {
+			bw = nr_bw(fv(f, 2));
+		}
+		if (role == 'SCC') {
+			let label = band_label(rat, band, bw);
+			let duplicate = false;
+			for (let x in companions) {
+				if (x == label)
+					duplicate = true;
+			}
+			if (label != out.pband && label != out.s1band && !duplicate)
+				push(companions, label);
+		}
+	}
+	let cidx = (mode == 'NSA') ? 2 : 1;
+	for (let label in companions) {
+		if (cidx > 4)
+			break;
+		out['s' + cidx + 'band'] = label;
+		cidx++;
+	}
+
+	return out;
+}
+
+function static_info(parsed) {
+	let plain = parsed._plain || [];
+	let model = '-';
+	let firmware = '-';
+	if (length(plain) >= 2)
+		model = plain[1];
+	else if (length(plain) == 1)
+		model = plain[0];
+	for (let line in plain) {
+		if (match(line, /^RG[A-Z0-9-]+$/))
+			firmware = line;
+	}
+	if (length(plain) >= 3)
+		firmware = plain[2];
+	return { model: model, firmware: firmware };
+}
+
+function make_status() {
+	let live_text = file_text(STATUS_DIR + '/live');
+	let static_text = file_text(STATUS_DIR + '/static');
+	let live = (live_text != '') ? parse_at(live_text)
+		: parse_at(at_cmd('AT+QENG="servingcell";+QCAINFO;+CSQ;+CEREG?;+C5GREG?;+QSPN;+QTEMP', 10).out);
+	let stat = (static_text != '') ? parse_at(static_text)
+		: parse_at(at_cmd('AT+QNWLOCK="common/4g";+QNWLOCK="common/5g";+QNWPREFCFG="mode_pref";+QNWPREFCFG="lte_band";+QNWPREFCFG="nsa_nr5g_band";+QNWPREFCFG="nr5g_band";+CGMI;+CGMM;+CGMR;+QCCID;+QUIMSLOT?;+CGCONTRDP', 10).out);
+	let info = parse_live(live);
+	let sinfo = static_info(stat);
+	let wan = wan_state();
+	let port = at_port();
+
+	return {
+		conn_time: format_uptime(wan.uptime),
+		conn_time_sec: wan.uptime != null ? wan.uptime : null,
+		conn_time_since: wan.uptime != null ? (time() - wan.uptime) : null,
+		rx: format_bytes(wan.rx),
+		tx: format_bytes(wan.tx),
+		modem: sinfo.model,
+		mtemp: info.mtemp,
+		firmware: sinfo.firmware,
+		cport: port != null ? port : '--',
+		protocol: 'qmi',
+		csq: info.csq != null ? info.csq : '-',
+		signal: info.signal != null ? info.signal : '-',
+		operator_name: info.operator_name,
+		operator_mcc: info.operator_mcc,
+		operator_mnc: info.operator_mnc,
+		operator_plmn: info.operator_plmn,
+		mode: info.mode_txt != '' ? info.mode_txt : '-',
+		registration: info.registration,
+		cid_dec: info.cid_dec != null ? info.cid_dec : '',
+		cid_hex: info.cid_hex,
+		pci: info.pci != null ? info.pci : '-',
+		earfcn: info.earfcn != null ? info.earfcn : '-',
+		pband: info.pband,
+		s1band: info.s1band,
+		s2band: info.s2band,
+		s3band: info.s3band,
+		s4band: info.s4band,
+		rsrp: info.rsrp != null ? info.rsrp : '-',
+		rsrq: info.rsrq != null ? info.rsrq : '-',
+		rssi: info.rssi != null ? info.rssi : '-',
+		sinr: info.sinr != null ? info.sinr : '-',
+		timestamp: time()
+	};
+}
+
+function supported_entries(rat, bands) {
+	let out = [];
+	for (let b in sort_unique(bands))
+		push(out, { band: b, txt: band_txt(rat, b) });
+	return out;
+}
+
+function make_band_info() {
+	let sup = at_cmd('AT+QNWPREFCFG="policy_band"', 10);
+	if (sup.rc != 0)
+		return { error: 'reading supported bands failed: ' + trim(sup.out) };
+	let cur = at_cmd('AT+QNWPREFCFG="lte_band";+QNWPREFCFG="nsa_nr5g_band";+QNWPREFCFG="nr5g_band";+QNWPREFCFG="mode_pref"', 10);
+	if (cur.rc != 0)
+		return { error: 'reading current bands failed: ' + trim(cur.out) };
+	let ps = qnwpref_rows(parse_at(sup.out));
+	let pc = qnwpref_rows(parse_at(cur.out));
+	let stat = parse_at(file_text(STATUS_DIR + '/static'));
+	let sinfo = static_info(stat);
+	if (sinfo.model == '-')
+		sinfo.model = 'Quectel RG500Q-EA';
+
+	return {
+		modem: sinfo.model,
+		supported: supported_entries('LTE', list_bands(ps.lte_band)),
+		enabled: list_bands(pc.lte_band),
+		supported5gnsa: supported_entries('NR', list_bands(ps.nsa_nr5g_band)),
+		enabled5gnsa: list_bands(pc.nsa_nr5g_band),
+		supported5gsa: supported_entries('NR', list_bands(ps.nr5g_band)),
+		enabled5gsa: list_bands(pc.nr5g_band),
+		mode_pref: pc.mode_pref || 'AUTO',
+		timestamp: time()
+	};
+}
+
+function make_lockband_config() {
+	let mode = uci_get('aw1000_custom.settings.mode_pref');
+	if (mode == '') {
+		let stat = parse_at(file_text(STATUS_DIR + '/static'));
+		let p = qnwpref_rows(stat);
+		mode = p.mode_pref || 'AUTO';
+	}
+	let port = at_port();
+	return {
+		iface: 'wwan',
+		set_port: port != null ? port : '/dev/ttyUSB3',
+		wanrestart: '1',
+		modemrestart: '0',
+		restartcmd: 'AT+CFUN=1,1',
+		mode_pref: mode,
+		usbnet: '0'
+	};
+}
+
+function make_pcilock_config() {
+	let port = at_port();
+	let out = { enabled: '0', persist: '1', port: port != null ? port : '/dev/ttyUSB3' };
+	let lte = uci_get('aw1000_modem.lock.lte');
+	let m = match(lte, /(\d+),(\d+)/);
+	if (m != null) {
+		out.enabled = '1';
+		out.tech = 'lte';
+		out.freq = m[1];
+		out.pci = m[2];
+		return out;
+	}
+	let nr = uci_get('aw1000_modem.lock.nr5g_sa');
+	m = match(nr, /(\d+),(\d+),(\d+),(\d+)/);
+	if (m != null) {
+		out.enabled = '1';
+		out.tech = 'nr';
+		out.pci = m[1];
+		out.freq = m[2];
+		out.scs = m[3];
+		out.band = m[4];
+	}
+	return out;
+}
+
+function parse_bands_args() {
+	let raw = '';
+	for (let i = 2; i < length(ARGV); i++)
+		raw += ' ' + ARGV[i];
+	return parse_digits_list(raw);
+}
+
+function fail_json(msg) {
+	print(sprintf('%J\n', { ok: false, error: msg }));
+	exit(0);
+}
+
+function atm_error(r) {
+	return r.rc != 0 || match(uc(r.out), /ERROR/);
+}
+
+function cmd_set_bands() {
+	if (length(ARGV) < 3)
+		fail_json('usage: set-bands <lte|nsa|sa> <band> [band ...]');
+	let family = lc(ARGV[1]);
+	let key = BAND_KEYS[family];
+	if (key == null)
+		fail_json('unknown band family: ' + ARGV[1]);
+	let ids = parse_bands_args();
+	if (length(ids) == 0)
+		fail_json('no bands selected');
+	let r = at_cmd('AT+QNWPREFCFG="' + key + '",' + join(':', ids), 10);
+	if (atm_error(r)) {
+		print(trim(r.out) + '\n');
+		exit(1);
+	}
+	print('OK\n');
+}
+
+function cmd_set_mode() {
+	if (length(ARGV) < 2)
+		fail_json('usage: set-mode <AUTO|LTE|NR5G|LTE:NR5G>');
+	let mode = uc(ARGV[1]);
+	if (mode == 'NR5G:LTE')
+		mode = 'LTE:NR5G';
+	if (MODES[mode] != true)
+		fail_json('unknown network mode: ' + ARGV[1]);
+	let r = at_cmd('AT+QNWPREFCFG="mode_pref",' + mode, 10);
+	if (atm_error(r)) {
+		print(trim(r.out) + '\n');
+		exit(1);
+	}
+	ensure_section('aw1000_custom', 'settings', 'settings');
+	uci_run("set aw1000_custom.settings.mode_pref='" + mode + "'\ncommit aw1000_custom");
+	print('OK\n');
+}
+
+function cmd_restart_wan() {
+	sh('ubus call network.interface.wwan down >/dev/null 2>&1');
+	sh('sleep 1');
+	sh('ubus call network.interface.wwan up >/dev/null 2>&1');
+	print('OK\n');
+}
+
+function cmd_cell_scan() {
+	let r = at_cmd('AT+QENG="servingcell";+QENG="neighbourcell";+QCAINFO', 15);
+	if (r.rc != 0)
+		fail_json(trim(r.out) || 'cell scan failed');
+	let serving = [];
+	let neighbour = [];
+	let cainfo = [];
+	for (let raw in split(r.out, '\n')) {
+		let line = trim(replace(raw, '\r', ''));
+		if (line == '')
+			continue;
+		let q = match(line, /^\+QENG:\s*(.*)$/);
+		if (q != null) {
+			let p = csv_split(q[1]);
+			if (match(lc(fv(p, 0)), /^neighbourcell/))
+				push(neighbour, line);
+			else
+				push(serving, line);
+			continue;
+		}
+		let c = match(line, /^\+QCAINFO:\s*(.*)$/);
+		if (c != null) {
+			let p = csv_split(c[1]);
+			if (length(p) >= 6) {
+				let obj = { role: fv(p, 0), earfcn: fv(p, 1), bw_raw: fv(p, 2), band: fv(p, 3), pci: fv(p, 5) };
+				if (length(p) > 6) obj.rsrp = flt(fv(p, 6));
+				if (length(p) > 7) obj.rsrq = flt(fv(p, 7));
+				if (length(p) > 8) obj.rssi = flt(fv(p, 8));
+				if (length(p) > 9) obj.sinr = flt(fv(p, 9));
+				push(cainfo, obj);
+			}
+		}
+	}
+	if (length(serving) == 0 && length(neighbour) == 0)
+		fail_json('cell scan returned no cells: ' + trim(r.out));
+	print(sprintf('%J\n', {
+		ok: true, port: r.port, cmd: 'scan', output: r.out,
+		serving: serving, neighbour: neighbour, cainfo: cainfo, timestamp: time()
+	}));
+}
+
+function cmd_cell_lock() {
+	if (length(ARGV) < 4)
+		fail_json('usage: cell-lock <lte|nr> <freq> <pci> [scs band]');
+	let tech = lc(ARGV[1]);
+	let freq = num(ARGV[2]);
+	let pci = num(ARGV[3]);
+	if ((tech != 'lte' && tech != 'nr') || freq == null || pci == null)
+		fail_json('cell lock needs tech lte/nr, numeric freq and pci');
+	let scs = null;
+	let band = null;
+	if (tech == 'nr') {
+		if (length(ARGV) < 6)
+			fail_json('NR cell lock needs scs and band');
+		scs = num(ARGV[4]);
+		band = num(ARGV[5]);
+		if (scs == null || band == null)
+			fail_json('NR cell lock needs numeric scs and band');
+	}
+	let clear_cmd = (tech == 'lte') ? 'AT+QNWLOCK="common/5g",0' : 'AT+QNWLOCK="common/4g",0';
+	let set_cmd = (tech == 'lte')
+		? sprintf('AT+QNWLOCK="common/4g",1,%d,%d', freq, pci)
+		: sprintf('AT+QNWLOCK="common/5g",%d,%d,%d,%d', pci, freq, scs, band);
+	let r1 = at_cmd(clear_cmd, 10);
+	if (atm_error(r1))
+		fail_json('cell lock failed: ' + trim(r1.out));
+	let r2 = at_cmd(set_cmd, 15);
+	if (atm_error(r2))
+		fail_json('cell lock failed: ' + trim(r2.out));
+	ensure_section('aw1000_modem', 'lock', 'lock');
+	let batch = 'delete aw1000_modem.lock.lte\ndelete aw1000_modem.lock.nr5g_sa\n';
+	if (tech == 'lte')
+		batch += "add_list aw1000_modem.lock.lte='" + freq + ',' + pci + "'\n";
+	else
+		batch += "set aw1000_modem.lock.nr5g_sa='" + pci + ',' + freq + ',' + scs + ',' + band + "'\n";
+	batch += 'commit aw1000_modem';
+	uci_run(batch);
+	print(sprintf('%J\n', {
+		ok: true, tech: tech, freq: freq, pci: pci,
+		scs: scs, band: band, output: trim(r2.out)
+	}));
+}
+
+function cmd_cell_unlock() {
+	let r1 = at_cmd('AT+QNWLOCK="common/4g",0', 10);
+	let r2 = at_cmd('AT+QNWLOCK="common/5g",0', 10);
+	if (atm_error(r1) && atm_error(r2))
+		fail_json('cell unlock failed: ' + trim(r1.out) + ' / ' + trim(r2.out));
+	ensure_section('aw1000_modem', 'lock', 'lock');
+	uci_run('delete aw1000_modem.lock.lte\ndelete aw1000_modem.lock.nr5g_sa\ncommit aw1000_modem');
+	print(sprintf('%J\n', { ok: true }));
+}
+
+function uci_show(cfg) {
+	let r = sh('uci show ' + shell_quote(cfg) + ' 2>/dev/null');
+	let out = {};
+	if (r.rc != 0)
+		return out;
+	for (let line in split(r.out, '\n')) {
+		let m = match(line, /^([^=]+)=(.*)$/);
+		if (m == null)
+			continue;
+		let v = m[2];
+		if (length(v) >= 2 && substr(v, 0, 1) == "'" && substr(v, length(v) - 1, 1) == "'")
+			v = substr(v, 1, length(v) - 2);
+		out[m[1]] = v;
+	}
+	return out;
+}
+
+function security_checks() {
+	let checks = [];
+	let fw = uci_show('firewall');
+	let wan_sec = null;
+	for (let k in fw) {
+		let m = match(k, /^(firewall\.[^.]+)\.name$/);
+		if (m != null && fw[k] == 'wan')
+			wan_sec = m[1];
+	}
+	let wan_input = (wan_sec != null && fw[wan_sec + '.input'] != null) ? fw[wan_sec + '.input'] : '-';
+	let wan_fwd = (wan_sec != null && fw[wan_sec + '.forward'] != null) ? fw[wan_sec + '.forward'] : '-';
+	let drop_invalid = fw['firewall.@defaults[0].drop_invalid'];
+	if (drop_invalid == null) {
+		for (let k in fw) {
+			if (match(k, /^firewall\.@defaults\[\d+\]\.drop_invalid$/))
+				drop_invalid = fw[k];
+		}
+	}
+	let synflood = fw['firewall.@defaults[0].synflood_protect'];
+	if (synflood == null) {
+		for (let k in fw) {
+			if (match(k, /^firewall\.@defaults\[\d+\]\.synflood_protect$/))
+				synflood = fw[k];
+		}
+	}
+	push(checks, { id: 'wan_input', label: 'WAN input policy', ok: wan_input == 'DROP', value: wan_input });
+	push(checks, { id: 'wan_forward', label: 'WAN forward policy', ok: wan_fwd == 'REJECT' || wan_fwd == 'DROP', value: wan_fwd });
+	push(checks, { id: 'drop_invalid', label: 'Drop invalid packets', ok: drop_invalid == '1', value: (drop_invalid == '1') ? 'on' : 'off' });
+	push(checks, { id: 'synflood', label: 'SYN flood protection', ok: synflood == '1', value: (synflood == '1') ? 'on' : 'off' });
+
+	let wl = uci_show('wireless');
+	let wps = false;
+	for (let k in wl) {
+		if (match(k, /\.wps_pushbutton$/) && wl[k] == '1')
+			wps = true;
+		if (match(k, /\.wps_label$/) && wl[k] == '1')
+			wps = true;
+		if (match(k, /\.config_methods$/) && wl[k] != '')
+			wps = true;
+	}
+	push(checks, { id: 'wps', label: 'Wi-Fi WPS', ok: !wps, value: wps ? 'enabled' : 'disabled' });
+
+	let bcp = uci_show('bcp38');
+	let bcp_enabled = false;
+	let bcp_iface = '-';
+	for (let k in bcp) {
+		let m = match(k, /^(bcp38\.[^.]+)\.enabled$/);
+		if (m != null && bcp[k] == '1') {
+			bcp_enabled = true;
+			bcp_iface = bcp[m[1] + '.interface'] || '-';
+		}
+	}
+	push(checks, { id: 'bcp38', label: 'BCP38 spoofing filter', ok: bcp_enabled, value: bcp_enabled ? ('on ' + bcp_iface) : 'off' });
+
+	let shadow = file_text(SHADOW_FILE);
+	let root_pw = null;
+	for (let line in split(shadow, '\n')) {
+		let f = split(line, ':');
+		if (fv(f, 0) == 'root') {
+			root_pw = fv(f, 1);
+			break;
+		}
+	}
+	let pw_ok = (root_pw != null && root_pw != '' && root_pw != '!' && root_pw != '*' && root_pw != 'x');
+	push(checks, { id: 'root_password', label: 'Root password', ok: pw_ok, value: pw_ok ? 'set' : 'not set' });
+
+	return checks;
+}
+
+function thermal_now() {
+	let text = file_text(STATUS_DIR + '/thermal');
+	let last = null;
+	for (let line in split(text, '\n')) {
+		if (trim(line) != '')
+			last = trim(line);
+	}
+	let out = { cpu: null, nss: null, wifi: null, modem: null };
+	if (last == null)
+		return out;
+	let f = split(last, ' ');
+	for (let i = 1; i < length(f) && i <= 4; i++) {
+		let n = num(f[i]);
+		let key = [ 'cpu', 'nss', 'wifi', 'modem' ][i - 1];
+		if (n != null)
+			out[key] = n;
+	}
+	return out;
+}
+
+function make_health() {
+	let st = make_status();
+	let wan = wan_state();
+	let checks = security_checks();
+	let ok_all = true;
+	let warnings = [];
+	for (let c in checks) {
+		if (!c.ok) {
+			ok_all = false;
+			push(warnings, c.label + ': ' + c.value);
+		}
+	}
+	let up_fields = split(trim(file_text('/proc/uptime')), ' ');
+	let boot = (length(up_fields) > 0) ? flt(up_fields[0]) : null;
+	if (boot != null)
+		boot = int(boot);
+	let hostname = trim(file_text('/proc/sys/kernel/hostname'));
+	let temps = thermal_now();
+	let mod_temp = num(split(st.mtemp, ' ')[0]);
+	return {
+		version: VERSION,
+		hostname: hostname || 'OpenWrt',
+		uptime: boot != null ? boot : null,
+		wan: { up: wan.up, ipv4: wan.ipv4 || '-' },
+		modem: {
+			mode: st.mode, operator: st.operator_name, rsrp: st.rsrp, sinr: st.sinr,
+			mtemp: mod_temp != null ? mod_temp : null, firmware: st.firmware,
+			mcc: st.operator_mcc, mnc: st.operator_mnc
+		},
+		temperatures: temps,
+		security: checks,
+		security_ok: ok_all,
+		warnings: warnings,
+		timestamp: time()
+	};
+}
+
+function usage() {
+	warn('usage: aw1000ctl <status|health|band-info|config lockband|config pcilock|set-bands|set-mode|restart-wan|cell-scan|cell-lock|cell-unlock>\n');
+	exit(2);
+}
+
+let cmd = ARGV[0] || '';
+if (cmd == 'status') {
+	print(sprintf('%J\n', make_status()));
+} else if (cmd == 'health') {
+	print(sprintf('%J\n', make_health()));
+} else if (cmd == 'band-info') {
+	let b = make_band_info();
+	if (b.error != null) {
+		warn(b.error + '\n');
+		exit(1);
+	}
+	print(sprintf('%J\n', b));
+} else if (cmd == 'config') {
+	if (ARGV[1] == 'lockband')
+		print(sprintf('%J\n', make_lockband_config()));
+	else if (ARGV[1] == 'pcilock')
+		print(sprintf('%J\n', make_pcilock_config()));
+	else
+		usage();
+} else if (cmd == 'set-bands') {
+	cmd_set_bands();
+} else if (cmd == 'set-mode') {
+	cmd_set_mode();
+} else if (cmd == 'restart-wan') {
+	cmd_restart_wan();
+} else if (cmd == 'cell-scan') {
+	cmd_cell_scan();
+} else if (cmd == 'cell-lock') {
+	cmd_cell_lock();
+} else if (cmd == 'cell-unlock') {
+	cmd_cell_unlock();
+} else {
+	usage();
+}

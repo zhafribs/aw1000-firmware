@@ -1,0 +1,211 @@
+/* AW1000 Custom dashboard theme layer. Uses Footstrap tokens when present. */
+.a1000 {
+	--a1000-teal: var(--fs-accent, #21c7a8);
+	--a1000-panel: var(--fs-panel, #111620);
+	--a1000-panel2: var(--fs-panel2, #161c28);
+	--a1000-line: var(--fs-border, #232b3a);
+	--a1000-text: var(--fs-text, #e8edf5);
+	--a1000-dim: var(--fs-dim, #9ba6b8);
+	--a1000-good: var(--fs-good, #43e0a0);
+	--a1000-bad: var(--fs-danger, #ff6b6b);
+	--a1000-warn: var(--fs-warn, #ffb454);
+	color: var(--a1000-text);
+}
+
+.a1000-hero {
+	display: flex;
+	align-items: center;
+	gap: 1rem;
+	margin: 0 0 1rem;
+	padding: 1.25rem 1.4rem;
+	border: 1px solid color-mix(in srgb, var(--a1000-teal) 35%, var(--a1000-line));
+	border-radius: var(--fs-radius-lg, 14px);
+	background:
+		radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--a1000-teal) 22%, transparent), transparent 55%),
+		linear-gradient(135deg, var(--a1000-panel2), var(--a1000-panel));
+}
+
+.a1000-mark {
+	display: grid;
+	place-items: center;
+	width: 3.3rem;
+	height: 3.3rem;
+	border-radius: 1rem;
+	color: var(--a1000-teal);
+	background: color-mix(in srgb, var(--a1000-teal) 14%, transparent);
+	border: 1px solid color-mix(in srgb, var(--a1000-teal) 45%, transparent);
+	flex: none;
+}
+
+.a1000-hero h2 {
+	margin: 0;
+	font-size: 1.45rem;
+	letter-spacing: .01em;
+}
+
+.a1000-hero p {
+	margin: .25rem 0 0;
+	color: var(--a1000-dim);
+	font-size: .88rem;
+}
+
+.a1000-content {
+	display: flex;
+	flex-direction: column;
+	gap: 1rem;
+}
+
+.a1000-row {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 1rem;
+}
+
+.a1000-card {
+	min-width: 0;
+	padding: 1rem 1.1rem;
+	border: 1px solid var(--a1000-line);
+	border-radius: var(--fs-radius-lg, 14px);
+	background: var(--a1000-panel);
+	box-shadow: 0 8px 24px rgba(0, 0, 0, .12);
+}
+
+.a1000-card > h3 {
+	margin: 0 0 .8rem;
+	font-size: .82rem;
+	font-weight: 700;
+	letter-spacing: .08em;
+	text-transform: uppercase;
+	color: var(--a1000-dim);
+}
+
+.a1000-card.good {
+	border-color: color-mix(in srgb, var(--a1000-good) 35%, var(--a1000-line));
+}
+
+.a1000-card.warn {
+	border-color: color-mix(in srgb, var(--a1000-warn) 40%, var(--a1000-line));
+}
+
+.a1000-grid {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: .7rem;
+}
+
+.a1000-grid-4 {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.a1000-tile {
+	padding: .65rem .75rem;
+	border-radius: calc(var(--fs-radius, 10px) * .9);
+	background: var(--a1000-panel2);
+	border: 1px solid color-mix(in srgb, var(--a1000-line) 70%, transparent);
+}
+
+.a1000-tile-label {
+	font-size: .7rem;
+	text-transform: uppercase;
+	letter-spacing: .07em;
+	color: var(--a1000-dim);
+}
+
+.a1000-tile-value {
+	margin-top: .25rem;
+	font-weight: 650;
+	font-size: .95rem;
+	overflow-wrap: anywhere;
+}
+
+.a1000-tile-hint {
+	margin-top: .2rem;
+	font-size: .74rem;
+	color: var(--a1000-dim);
+	overflow-wrap: anywhere;
+}
+
+.a1000-checks {
+	display: flex;
+	flex-direction: column;
+	gap: .35rem;
+}
+
+.a1000-check {
+	display: flex;
+	align-items: center;
+	gap: .55rem;
+	padding: .42rem .55rem;
+	border-radius: calc(var(--fs-radius, 10px) * .8);
+	background: var(--a1000-panel2);
+	font-size: .85rem;
+}
+
+.a1000-check-dot {
+	width: .55rem;
+	height: .55rem;
+	border-radius: 50%;
+	background: var(--a1000-bad);
+	flex: none;
+}
+
+.a1000-check.ok .a1000-check-dot {
+	background: var(--a1000-good);
+}
+
+.a1000-check-label {
+	flex: 1;
+	min-width: 0;
+}
+
+.a1000-check-value {
+	color: var(--a1000-dim);
+	font-family: var(--fs-font-mono, monospace);
+	font-size: .78rem;
+	overflow-wrap: anywhere;
+}
+
+.a1000-badge {
+	display: inline-block;
+	padding: .12rem .5rem;
+	border-radius: 999px;
+	font-size: .68rem;
+	font-weight: 700;
+	text-transform: uppercase;
+	letter-spacing: .04em;
+}
+
+.a1000-badge.ok {
+	color: var(--a1000-good);
+	background: color-mix(in srgb, var(--a1000-good) 14%, transparent);
+}
+
+.a1000-badge.bad {
+	color: var(--a1000-bad);
+	background: color-mix(in srgb, var(--a1000-bad) 14%, transparent);
+}
+
+.a1000-links {
+	display: flex;
+	flex-wrap: wrap;
+	gap: .55rem;
+}
+
+.a1000-links .btn {
+	text-decoration: none;
+}
+
+@media (max-width: 860px) {
+	.a1000-row {
+		grid-template-columns: 1fr;
+	}
+}
+
+@media (max-width: 560px) {
+	.a1000-grid {
+		grid-template-columns: 1fr;
+	}
+	.a1000-hero {
+		align-items: flex-start;
+	}
+}
