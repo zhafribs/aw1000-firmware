@@ -26,6 +26,11 @@ layer:
 - Tailscale configured as `aw1000-router` (service enabled, settings persisted
   in UCI); subnet route `192.168.1.0/24` and exit node are advertised and
   approved in the Tailscale admin console
+- DNS: router-wide Cloudflare `1.1.1.1` / `1.0.0.1` (and IPv6
+  `2606:4700:4700::1111` / `::1001`) set as WWAN upstreams; LAN clients use
+  `192.168.1.1` automatically
+- IPv6: enabled on WWAN (`pdptype=ipv4v6`); Digi delegates a `/64` prefix to
+  the LAN and IPv6 internet access works on LAN clients
 - Adblock enabled with the default feeds (~350k blocked domains), ttyd LAN
   terminal enabled (`/bin/login` on `192.168.1.1:7681`), ZeroTier backend
   installed and left disabled until a network ID is configured
