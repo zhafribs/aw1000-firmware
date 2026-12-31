@@ -14,8 +14,8 @@ Phase 4: the custom firmware is built and **flashed on the router**. The router
 is running OpenWrt SNAPSHOT `r0-964f56d` (kernel 7.3.11) with the AW1000 Custom
 layer:
 
-- clean flash on 2027-01-01; Wi-Fi networks, timezone and root password restored
-  from the private backup (root password is still temporary, kept locally)
+- clean flash on 2027-01-01; Wi-Fi networks and timezone restored, root
+  password set (kept locally outside the repo)
 - Quectel RG500Q-EA on LTE B3 + B8 CA (`Digi`, IPv4 WAN up)
 - NSS core 0 booted (`qca-nss0-retail-12.5.bin`), Wi-Fi radios and `wwan0_1`
   routed through NSS, PPE flowtable offload active
@@ -26,6 +26,9 @@ layer:
 - Tailscale configured as `aw1000-router` (service enabled, settings persisted
   in UCI); subnet route `192.168.1.0/24` and exit node are advertised pending
   approval in the Tailscale admin console
+- Adblock enabled with the default feeds (~350k blocked domains), ttyd LAN
+  terminal enabled (`/bin/login` on `192.168.1.1:7681`), ZeroTier backend
+  installed and left disabled until a network ID is configured
 
 The flashed image is the release in `out/` (ignored by git):
 
@@ -38,9 +41,13 @@ The flashed image is the release in `out/` (ignored by git):
 Run `bash scripts/verify-release.sh` to check the release checksums, board
 metadata and key package list.
 
-The removed Sopek firmware backup is kept (private) at:
+Backups are kept privately under `~/arcadyan-aw1000/backups/`:
 
-`/home/zhafrisbs/aw1000-backups/2026-12-31-sopek-current`
+- `2026-12-31-sopek-current` — the removed Sopek firmware backup
+- `2027-01-01-custom` — current custom firmware config/status backup
+
+A copy of the project, release images and both backup sets is also kept on the
+Ventoy stick under `arcadyan-aw1000/`.
 
 U-Boot web recovery was confirmed working at `192.168.1.254` with static PC IP
 `192.168.1.2/24` before flashing.
@@ -85,7 +92,7 @@ and licenses.
 On NixOS, podman is available through nix:
 
 ```sh
-cd ~/aw1000-firmware
+cd ~/arcadyan-aw1000/firmware
 nix shell nixpkgs#podman -c ./scripts/build.sh prepare   # fetch feeds + .config only
 nix shell nixpkgs#podman -c ./scripts/build.sh all       # full image build
 ```

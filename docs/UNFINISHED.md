@@ -6,13 +6,11 @@ current not-installed list.
 
 ## Deferred apps and services
 
-- [ ] ZeroTier (+ LuCI page) — verify package availability and add
-- [ ] Adblock (+ LuCI page) — verify package availability and add
+- [ ] ZeroTier LuCI page — backend installed and disabled; current feeds have no LuCI page
 - [ ] PassWall 1 — not installed by default
 - [ ] PassWall 2 — not installed by default
 - [ ] Xray / v2raya — not installed by default
 - [ ] mwan3 — not installed by default
-- [ ] ttyd web terminal — not installed by default
 - [ ] dawn mesh roaming — not installed by default
 - [ ] FamilyControl — own equivalent not implemented yet
 - [ ] quota limiter — own equivalent not implemented yet
@@ -24,5 +22,6 @@ current not-installed list.
 
 ## Remaining firmware work
 
-- [ ] Change the temporary router root password after flashing.
+- [ ] Approve the Tailscale subnet route `192.168.1.0/24` and exit node for
+      `aw1000-router` in the Tailscale admin console.
 - [ ] Recheck the deferred apps above against what is actually installed.
