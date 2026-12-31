@@ -1,8 +1,8 @@
 # Unfinished work / not installed yet
 
-This is the backlog of features from the previous Sopek setup that are **not
-installed or not implemented** in the initial AW1000 Custom build. Ask
-"list unfinished work" to get the current not-installed list.
+This is the backlog of features that are **not installed or not implemented**
+in the current AW1000 Custom firmware. Ask "list unfinished work" to get the
+current not-installed list.
 
 ## Deferred apps and services
 
@@ -22,11 +22,7 @@ installed or not implemented** in the initial AW1000 Custom build. Ask
 - [ ] netspeedtest — not installed; our speed test pages/TUI planned
 - [ ] Wi-Fi schedule — own equivalent not implemented yet
 
-## Our own components still to build
+## Remaining firmware work
 
-- [ ] Custom dashboard/theme beyond the upstream Footstrap base
-- [ ] `aw1000ctl` backend wrapper/API for our UI and TUI
-- [ ] Port of `aw1000-tui` to our firmware backend
-- [ ] Custom security defaults (WAN firewall hardening etc.)
-- [ ] Build and test image locally; flash only after recovery/test checklist
-- [ ] Automated build workflow and release checksums/provenance
+- [ ] Change the temporary router root password after flashing.
+- [ ] Recheck the deferred apps above against what is actually installed.
