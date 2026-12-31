@@ -58,10 +58,5 @@ fi
 run /work/custom/scripts/build-inside.sh "$STEP"
 
 if [[ "$STEP" == "all" || "$STEP" == "release" ]]; then
-	mkdir -p "$ROOT/out"
-	find "$UP/openwrt/bin/targets/qualcommax/ipq807x" -maxdepth 1 -type f \
-		\( -name '*arcadyan_aw1000*' -o -name '*.buildinfo' -o -name 'sha256sums*' \) \
-		-exec cp -f {} "$ROOT/out/" \;
-	echo "==> images copied to $ROOT/out"
-	ls -lh "$ROOT/out"
+	"$ROOT/scripts/collect-release.sh"
 fi

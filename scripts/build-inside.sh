@@ -112,7 +112,7 @@ apply_openwrt_patches "$CUSTOM/patches-openwrt"
 
 # 3. Config: builder common + upstream aw1000-feed + our deviations
 log ".config"
-configs=("$COMMON/config" "$FEED/build/config" "$CUSTOM/configs/extra.config")
+configs=("$COMMON/config" "$COMMON/config.ppe-nss" "$FEED/build/config" "$CUSTOM/configs/extra.config")
 cat "${configs[@]}" >.config
 make defconfig
 
@@ -168,3 +168,18 @@ make -j"$(nproc)" || make -j1 V=s
 
 log "images"
 ls -l bin/targets/qualcommax/ipq807x/*aw1000* 2>/dev/null
+
+log "verify custom layer"
+rootfs="$(echo staging_dir/target-*/root-qualcommax)"
+for f in \
+	usr/bin/aw1000ctl \
+	etc/config/aw1000_custom \
+	etc/uci-defaults/999-zz-aw1000-custom \
+	usr/share/luci/menu.d/luci-app-aw1000-custom.json \
+	usr/share/rpcd/acl.d/luci-app-aw1000-custom.json \
+	www/luci-static/resources/view/aw1000-custom/overview.js \
+	www/luci-static/resources/aw1000-custom/overview.css \
+	www/luci-static/resources/aw1000-custom/logo.svg; do
+	[ -f "$rootfs/$f" ] || { echo "missing from rootfs: $f" >&2; exit 1; }
+done
+[ -x "$rootfs/usr/bin/aw1000ctl" ] || { echo "aw1000ctl is not executable" >&2; exit 1; }
