@@ -1,0 +1,2 @@
+# Additional feeds layered on top of upstream aw1000-feed/build/feeds.
+src-link custom /work/custom-feed

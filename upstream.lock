@@ -1,0 +1,6 @@
+# Pinned upstream repositories for reproducible builds.
+# Format: name|url|branch|commit
+openwrt|https://github.com/JuliusBairaktaris/openwrt-ppe-nss.git|ppe-nss|964f56debc275ea993fd7b14f0f0824c5364915a
+nss-packages|https://github.com/JuliusBairaktaris/nss-packages.git|ppe-nss|3cf39b41220e1a0a8a414f42a8822bc36f73ca00
+builder-reference|https://github.com/JuliusBairaktaris/Qualcommax_NSS_Builder.git|main|2e6a5b1c69a2b825ddd0d93f9ac00bf50d29fc39
+aw1000-feed|https://github.com/XT-Martinez/aw1000-feed.git|main|0dacd1ceb21d2005d79de6b4df10ee4108872f20
