@@ -24,8 +24,8 @@ layer:
   set)
 - `aw1000-tui` works against the live `aw1000ctl` backend over HTTPS
 - Tailscale configured as `aw1000-router` (service enabled, settings persisted
-  in UCI); subnet route `192.168.1.0/24` and exit node are advertised pending
-  approval in the Tailscale admin console
+  in UCI); subnet route `192.168.1.0/24` and exit node are advertised and
+  approved in the Tailscale admin console
 - Adblock enabled with the default feeds (~350k blocked domains), ttyd LAN
   terminal enabled (`/bin/login` on `192.168.1.1:7681`), ZeroTier backend
   installed and left disabled until a network ID is configured

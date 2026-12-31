@@ -22,6 +22,4 @@ current not-installed list.
 
 ## Remaining firmware work
 
-- [ ] Approve the Tailscale subnet route `192.168.1.0/24` and exit node for
-      `aw1000-router` in the Tailscale admin console.
 - [ ] Recheck the deferred apps above against what is actually installed.
